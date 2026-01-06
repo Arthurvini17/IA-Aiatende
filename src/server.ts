@@ -20,9 +20,25 @@ app.get('/health', (req, res) => {
 // Webhook Endpoint
 app.post('/webhook', webhookController);
 
-const server = app.listen(PORT, () => {
-    console.log(`🚀 Server running on port ${PORT}`);
-    console.log(`   Evolution Middleware - ${process.env.COMPANY_NAME}`);
-});
+import { PrismaClient } from '@prisma/client';
+
+const prisma = new PrismaClient();
+
+const startServer = async () => {
+    try {
+        await prisma.$connect();
+        console.log('✅ Database connected');
+
+        const server = app.listen(PORT, () => {
+            console.log(`🚀 Server running on port ${PORT}`);
+            console.log(`   Evolution Middleware - ${process.env.COMPANY_NAME}`);
+        });
+    } catch (error) {
+        console.error('❌ Failed to connect to database:', error);
+        process.exit(1);
+    }
+};
+
+startServer();
 
 export default app;

@@ -10,21 +10,33 @@ export class HistoryService {
     }
 
     async createContact(remoteJid: string, pushName: string): Promise<Contact> {
-        return prisma.contact.upsert({
-            where: { remoteJid },
-            update: { pushName },
-            create: { remoteJid, pushName },
-        });
+        console.log(`[HistoryService] Creating/Updating contact: ${remoteJid}`);
+        try {
+            return await prisma.contact.upsert({
+                where: { remoteJid },
+                update: { pushName },
+                create: { remoteJid, pushName },
+            });
+        } catch (error) {
+            console.error('[HistoryService] Error creating contact:', error);
+            throw error;
+        }
     }
 
     async saveMessage(contactId: string, role: 'user' | 'assistant' | 'system', content: string): Promise<Message> {
-        return prisma.message.create({
-            data: {
-                contactId,
-                role,
-                content,
-            },
-        });
+        console.log(`[HistoryService] Saving message for contact ${contactId}: ${role}`);
+        try {
+            return await prisma.message.create({
+                data: {
+                    contactId,
+                    role,
+                    content,
+                },
+            });
+        } catch (error) {
+            console.error('[HistoryService] Error saving message:', error);
+            throw error;
+        }
     }
 
     async getLastMessages(contactId: string, limit: number = 10): Promise<Message[]> {
