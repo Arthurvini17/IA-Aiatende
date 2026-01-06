@@ -69,13 +69,13 @@ export const webhookController = async (req: Request, res: Response) => {
             console.log(`[Webhook] Handoff triggered.`);
             await historyService.setBotStatus(remoteJid, false);
             const handoffMessage = "Entendi. Estou transferindo seu atendimento para um de nossos especialistas humanos. Aguarde um momento.";
-            await evolutionService.sendText(remoteJid, handoffMessage);
+            await evolutionService.sendText(remoteJid, handoffMessage, event.instance);
             await historyService.saveMessage(contact.id, 'assistant', handoffMessage);
             return res.status(200).json({ status: 'handoff_triggered' });
         }
 
         // 6. Send Response via Evolution
-        await evolutionService.sendText(remoteJid, responseText);
+        await evolutionService.sendText(remoteJid, responseText, event.instance);
 
         // 7. Save Assistant Message
         await historyService.saveMessage(contact.id, 'assistant', responseText);
