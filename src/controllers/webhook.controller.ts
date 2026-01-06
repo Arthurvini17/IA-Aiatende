@@ -7,9 +7,7 @@ const historyService = new HistoryService();
 const openAIService = new OpenAIService();
 const evolutionService = new EvolutionService();
 
-120363422734758860@g.us
-120363422734758860@g.us
-120363422109805262@g.us
+// Stray lines removed
 
 export const webhookController = async (req: Request, res: Response) => {
     try {
