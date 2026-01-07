@@ -3,8 +3,9 @@ import { HistoryService } from '../services/history.service';
 import { OpenAIService } from '../services/openai.service';
 import { EvolutionService } from '../services/evolution.service';
 import { messageQueue } from '../queues/message.queue';
+import { connection } from '../config/redis';
 
-const historyService = new HistoryService();
+const historyService = new HistoryService()
 const openAIService = new OpenAIService();
 const evolutionService = new EvolutionService();
 
@@ -49,18 +50,39 @@ export const webhookController = async (req: Request, res: Response) => {
         }
 
 
-        // 1. Add to Queue with Delay
-        // Using composite ID: GroupID_MessageID to identify the group but keep uniqueness per message
-        const jobId = `${remoteJid}_${key.id}`;
-        console.log(`[Webhook] Adding event to queue with 5s delay. JobID: ${jobId}`);
-        await messageQueue.add('processMessage', { event }, {
-            delay: 5000,
-            jobId: jobId, // Custom ID as requested
+        // 1. Batch & Debounce Logic
+        const redisKey = `group_messages:${remoteJid}`;
+        const messagePayload = JSON.stringify({
+            pushName,
+            text: textContent,
+            timestamp: Date.now()
+        });
+
+        // Store message in Redis List
+        await connection.rpush(redisKey, messagePayload);
+        console.log(`[Webhook] Message buffered for group ${remoteJid}`);
+
+        // Debounce: Remove existing job for this group if it exists
+        const jobName = `group_process_${remoteJid}`;
+        const existingJob = await messageQueue.getJob(jobName);
+        if (existingJob) {
+            console.log(`[Webhook] Debouncing: Removing existing job ${jobName}`);
+            await existingJob.remove();
+        }
+
+        // Add new job with 15s delay
+        console.log(`[Webhook] Schedule processing for group ${remoteJid} in 15s...`);
+        await messageQueue.add('processGroup', {
+            remoteJid,
+            instance: event.instance
+        }, {
+            delay: 15000,
+            jobId: jobName, // Fixed Job ID for the group to maintain singleton pending job
             removeOnComplete: true,
             removeOnFail: false
         });
 
-        return res.status(200).json({ status: 'queued', message: 'Event added to processing queue with delay' });
+        return res.status(200).json({ status: 'buffered', message: 'Message added to batch buffer with debounce' });
 
     } catch (error: any) {
         console.error('Error processing webhook:', error);

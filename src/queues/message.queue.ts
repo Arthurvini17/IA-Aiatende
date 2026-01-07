@@ -1,5 +1,5 @@
 import { Queue, Worker, Job } from 'bullmq';
-import { redisConfig } from '../config/redis';
+import { redisConfig, connection } from '../config/redis';
 import { HistoryService } from '../services/history.service';
 import { OpenAIService } from '../services/openai.service';
 import { EvolutionService } from '../services/evolution.service';
@@ -13,69 +13,94 @@ export const messageQueue = new Queue('messageQueue', {
 });
 
 export const messageWorker = new Worker('messageQueue', async (job: Job) => {
-    const { event } = job.data;
-    console.log(`[Queue] Processing message for job ${job.id}`);
+    // New payload structure from webhook.controller.ts
+    const { remoteJid, instance } = job.data;
+    console.log(`[Queue] Processing batch for group ${remoteJid} (Job ${job.id})`);
 
     try {
-        const messageData = event.data;
-        const key = messageData.key;
-        const remoteJid = key.remoteJid;
-        const pushName = messageData.pushName || 'Usuário';
-        const textContent = messageData.message?.conversation || messageData.message?.extendedTextMessage?.text;
+        // 1. Fetch buffered messages
+        const redisKey = `group_messages:${remoteJid}`;
+        const rawMessages = await connection.lrange(redisKey, 0, -1);
 
-        // 0. AI Relevance Filter
-        console.log(`[Worker] Validating message relevance for job ${job.id}...`);
-        const isRelevant = await openAIService.validateMessageRelevance(textContent);
+        if (!rawMessages || rawMessages.length === 0) {
+            console.log(`[Worker] No messages found in buffer for ${remoteJid}`);
+            return;
+        }
+
+        // Clear buffer AFTER fetching
+        await connection.del(redisKey);
+
+        const messages = rawMessages.map(msg => JSON.parse(msg));
+        console.log(`[Worker] Processing ${messages.length} messages for ${remoteJid}`);
+
+        // 2. Combine Text and Context
+        // Use the last pushName as the "primary" user for identifying the contact in CRM
+        const lastMessage = messages[messages.length - 1];
+        const pushName = lastMessage.pushName || 'Usuário';
+
+        // Combine all texts into a transcript format
+        const fullTextContent = messages.map(m => `[${m.pushName}]: ${m.text}`).join('\n');
+
+        // 3. AI Relevance Filter (on the batch)
+        console.log(`[Worker] Validating batch relevance...`);
+        const isRelevant = await openAIService.validateMessageRelevance(fullTextContent);
 
         if (!isRelevant) {
-            console.log(`[Worker] Message ignored by AI (Not relevant/Internal chatter): "${textContent}"`);
-            return; // Stop processing
+            console.log(`[Worker] Batch ignored by AI (Not relevant/Internal chatter): "${fullTextContent.substring(0, 50).replace(/\n/g, ' ')}..."`);
+            return;
         }
-        console.log(`[Worker] Message validated as relevant.`);
 
-        // 1. Get or Create Contact
-        console.log(`[Worker] Processing contact for remoteJid: ${remoteJid}`);
+        // 4. Get or Create Contact (Use Group ID as contact)
         const contact = await historyService.createContact(remoteJid, pushName);
         console.log(`[Worker] Contact resolved: ${contact.id}`);
 
-        // 2. Check Bot Status (Handoff)
+        // 4.1 Check Bot Status (Handoff)
         if (!contact.isBotActive) {
             console.log(`[Worker] Bot inactive for contact: ${contact.id}`);
-            return; // Stop processing
+            return;
         }
 
-        // 3. Save User Message
-        console.log(`[Worker] Saving user message...`);
-        await historyService.saveMessage(contact.id, 'user', textContent);
-        console.log(`[Worker] User message saved.`);
+        // 5. Save Messages to History 
+        // Save the combined transcript as a single 'user' message to give context to AI
+        await historyService.saveMessage(contact.id, 'user', fullTextContent);
 
-        // 4. Retrieve Context
+        // 6. Retrieve Context
         const lastMessages = await historyService.getLastMessages(contact.id, 10);
 
-        // 5. Generate AI Response
-        console.log(`[Worker] Generating AI response...`);
-        const responseText = await openAIService.generateResponse(pushName, lastMessages, textContent);
-        console.log(`[Worker] AI Response generated.`);
+        // 7. Generate AI Response
+        console.log(`[Worker] Generating AI response for batch...`);
+        // Pass the combined text as the "new message"
+        const responseText = await openAIService.generateResponse(pushName, lastMessages, fullTextContent);
 
-        // 5.1 Check for Handoff Intention
+        // 8. Handoff/Silence Checks
+        if (responseText.includes('[SILENCIO]')) {
+            console.log(`[Worker] Silence triggered.`);
+            return;
+        }
+
         if (responseText.includes('[TRANSBORDO]')) {
             console.log(`[Worker] Handoff triggered.`);
             await historyService.setBotStatus(remoteJid, false);
-            const handoffMessage = "Entendi. Estou transferindo seu atendimento para um de nossos especialistas humanos. Aguarde um momento.";
-            await evolutionService.sendText(remoteJid, handoffMessage, event.instance);
+            const handoffMessage = "Entendi. Estou transferindo seu atendimento para um de nossos especialistas humanos.";
+            await evolutionService.sendText(remoteJid, handoffMessage, instance);
             await historyService.saveMessage(contact.id, 'assistant', handoffMessage);
             return;
         }
 
-        // 6. Send Response via Evolution
-        await evolutionService.sendText(remoteJid, responseText, event.instance);
+        console.log(`[Worker] AI response: ${responseText}`);
 
-        // 7. Save Assistant Message
+        // 9. Send Response
+        const responseTextWithPrefix = `Assistente virtual: Anya\n\n${responseText}`;
+        console.log(`[Worker] Sending response to ${remoteJid}`);
+        console.log(`[Worker] AI response with prefix: ${responseTextWithPrefix}`);
+        await evolutionService.sendText(remoteJid, responseTextWithPrefix, instance);
+
+        // 10. Save Assistant Message
         await historyService.saveMessage(contact.id, 'assistant', responseText);
 
     } catch (error) {
         console.error(`[Worker] Error processing job ${job.id}:`, error);
-        throw error; // Let BullMQ handle retries if configured
+        throw error;
     }
 
 }, {

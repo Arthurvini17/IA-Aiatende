@@ -14,7 +14,7 @@ export const redisConfig: RedisOptions = {
     }
 };
 
-const connection = new Redis(redisConfig);
+export const connection = new Redis(redisConfig);
 connection.on('error', (err: any) => {
     console.error('[Redis] Connection Error:', err.message);
 });
