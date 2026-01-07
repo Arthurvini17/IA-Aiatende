@@ -46,4 +46,37 @@ export class OpenAIService {
 
         return completion.choices[0]?.message?.content || "Desculpe, não consegui processar sua mensagem.";
     }
+
+    async validateMessageRelevance(message: string): Promise<boolean> {
+        try {
+            const completion = await this.openai.chat.completions.create({
+                model: 'gpt-4o-mini', // Fast and cheap for validation
+                messages: [
+                    {
+                        role: 'system',
+                        content: `Você é um filtro de mensagens para um assistente virtual em um grupo de WhatsApp.
+                        Analise a mensagem e determine se ela é direcionada ao assistente/empresa ou se é relevante para o contexto de atendimento.
+                        Mensagens internas entre outros participantes, bom dia/boa tarde soltos sem contexto, ou conversas aleatórias devem ser ignoradas.
+                        
+                        Retorne APENAS um JSON no formato: { "relevant": boolean }`
+                    },
+                    { role: 'user', content: message }
+                ],
+                response_format: { type: "json_object" },
+                temperature: 0.1,
+            });
+
+            const content = completion.choices[0]?.message?.content;
+            if (!content) return false;
+
+            const result = JSON.parse(content);
+            return result.relevant === true;
+
+        } catch (error) {
+            console.error('Error validating message relevance:', error);
+            // In case of error, maybe default to false to be safe, or true to not miss messages.
+            // Defaulting to false to avoid spamming.
+            return false;
+        }
+    }
 }

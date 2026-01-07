@@ -20,6 +20,9 @@ app.get('/health', (req, res) => {
 // Webhook Endpoint
 app.post('/webhook', webhookController);
 
+// Workers
+import './queues/message.queue';
+
 import { PrismaClient } from '@prisma/client';
 
 const prisma = new PrismaClient();
